@@ -58,18 +58,18 @@ export interface SubtitleStyle {
 export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
   fontId: 'baloo',
   animation: 'word-reveal',
-  fontSize: 66,
+  fontSize: 64,
   yPercent: 78,
   fillColor: '#FFFFFF',
   activeColor: '#FFE033',
   strokeColor: '#0E1015',
-  strokeWidth: 10,
+  strokeWidth: 9,
   bgBox: false,
   bgColor: 'rgba(8, 10, 16, 0.72)',
   wordPop: true,
-  goldWords: 'সেলাই, কোলাজেন, রক্তনালী, ওয়ার্ল্ড রেকর্ড',
-  cyanWords: 'নতুন কোষগুলো, কানেক্টিভ টিস্যু, চামড়া',
-  redWords: 'ক্ষতের, ফুলে লাল, কেটে খুলে',
+  goldWords: 'সেলাই, কোলাজেন, রক্তনালী',
+  cyanWords: '',
+  redWords: '',
 };
 
 /**
@@ -220,7 +220,8 @@ export function renderSubtitleOnCanvas(
     ctx.font = `${font.weight} ${fs}px ${font.family}`;
   }
 
-  const spW = ctx.measureText(' ').width;
+  // Add extra 0.14em word gap so scaled/highlighted words never overlap adjacent words
+  const spW = ctx.measureText(' ').width + fs * 0.14;
   const widths = words.map((w) => ctx.measureText(w).width);
   const totalW = widths.reduce((a, b) => a + b, 0) + spW * Math.max(0, words.length - 1);
 
@@ -305,7 +306,7 @@ export function renderSubtitleOnCanvas(
 
     if (isAct && style.wordPop) {
       const actP = Math.min(1, wordElapsed / 0.08);
-      wordScale *= 1 + 0.09 * easeOutBack(actP);
+      wordScale *= 1 + 0.05 * easeOutBack(actP);
     }
 
     const fill = pickWordColor(w, style, isAct);
@@ -468,7 +469,6 @@ export async function exportEditedVideo(opts: VideoExportOptions): Promise<{ fil
   vidSrc.connect(vidGain).connect(dest);
 
   let voiceBufferSource: AudioBufferSourceNode | null = null;
-  let voiceEndTime = 0;
   if (opts.voiceUrl) {
     const resp = await fetch(opts.voiceUrl);
     const arr = await resp.arrayBuffer();
@@ -478,7 +478,6 @@ export async function exportEditedVideo(opts: VideoExportOptions): Promise<{ fil
     const vGain = audioCtx.createGain();
     vGain.gain.value = opts.voiceVolume;
     voiceBufferSource.connect(vGain).connect(dest);
-    voiceEndTime = Math.max(0, decoded.duration + opts.voiceOffset);
   }
 
   // Optional looped Background Music (BGM)
@@ -572,8 +571,8 @@ export async function exportEditedVideo(opts: VideoExportOptions): Promise<{ fil
     item.src.start(baseNow + item.start);
   }
 
-  // Wait for BOTH video AND full voiceover tail (+0.2s safety margin) so the last words NEVER cut off!
-  const targetDur = Math.max(0.5, opts.duration, voiceEndTime + 0.22);
+  // Keep exact video duration — never pad extra seconds beyond the rendered video!
+  const targetDur = Math.max(0.5, opts.duration);
   let rafId = 0;
 
   await new Promise<void>((resolve, reject) => {
@@ -594,13 +593,12 @@ export async function exportEditedVideo(opts: VideoExportOptions): Promise<{ fil
 
     const drawLoop = () => {
       if (opts.signal.aborted) return;
-      const audioElapsed = Math.max(0, audioCtx.currentTime - baseNow);
-      const t = video.ended ? audioElapsed : Math.max(video.currentTime, audioElapsed * 0.995);
+      const t = video.currentTime;
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      renderSubtitleOnCanvas(ctx, canvas.width, canvas.height, audioElapsed, opts.cues, opts.style);
-      opts.onProgress(Math.min(99, (audioElapsed / targetDur) * 100), audioElapsed);
+      renderSubtitleOnCanvas(ctx, canvas.width, canvas.height, t, opts.cues, opts.style);
+      opts.onProgress(Math.min(99, (t / targetDur) * 100), t);
 
-      if (audioElapsed >= targetDur && (video.ended || t >= opts.duration - 0.04)) {
+      if (video.ended || t >= targetDur - 0.02) {
         opts.signal.removeEventListener('abort', onAbort);
         stopAll();
         opts.onProgress(100, targetDur);
