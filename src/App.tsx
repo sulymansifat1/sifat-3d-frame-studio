@@ -11,6 +11,7 @@ import {
   FolderOutput,
   Layers,
   Mic,
+  Music,
   Palette,
   Pause,
   Play,
@@ -54,6 +55,9 @@ import {
   exportCuesToSrt,
   exportEditedVideo,
   renderSubtitleOnCanvas,
+  STUDIO_BGM_PRESET,
+  STUDIO_SFX_LIBRARY,
+  type SfxCue,
   type SubtitleCue,
   type SubtitleStyle,
 } from './lib/subtitleEngine';
@@ -62,7 +66,7 @@ const FPS_PRESETS = [24, 29.97, 30, 60];
 const SPEED_PRESETS = [0.5, 0.75, 1, 1.25];
 
 type StudioMode = 'editor' | 'frames';
-type EditorTab = 'voice' | 'subtitles' | 'style';
+type EditorTab = 'voice' | 'sfx' | 'subtitles' | 'style';
 
 export function App() {
   const [mode, setMode] = useState<StudioMode>('editor');
@@ -82,6 +86,17 @@ export function App() {
   const [voiceVolume, setVoiceVolume] = useState<number>(1);
   const [voiceOffset, setVoiceOffset] = useState<number>(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
+
+  // SFX & BGM state
+  const [sfxCues, setSfxCues] = useState<SfxCue[]>([]);
+  const [selectedSfxId, setSelectedSfxId] = useState<string | null>(null);
+  const [bgmUrl, setBgmUrl] = useState<string | null>(null);
+  const [bgmName, setBgmName] = useState<string | null>(null);
+  const [bgmVolume, setBgmVolume] = useState<number>(0.16);
+  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
+  const sfxInputRef = useRef<HTMLInputElement | null>(null);
+  const bgmInputRef = useRef<HTMLInputElement | null>(null);
+  const lastSfxTimeRef = useRef<number>(-1);
 
   // Subtitles state
   const [scriptDraft, setScriptDraft] = useState<string>('');
@@ -165,6 +180,30 @@ export function App() {
     }
   }, [voiceVolume, playbackRate]);
 
+  useEffect(() => {
+    if (bgmAudioRef.current) {
+      bgmAudioRef.current.volume = Math.min(1, bgmVolume);
+      bgmAudioRef.current.playbackRate = playbackRate;
+    }
+  }, [bgmVolume, playbackRate]);
+
+  // Trigger placed SFX cues live as playhead crosses their start timestamps
+  const triggerLiveSfx = useCallback(
+    (t: number) => {
+      const prev = lastSfxTimeRef.current;
+      lastSfxTimeRef.current = t;
+      if (prev < 0 || t < prev || t - prev > 0.35) return;
+      for (const cue of sfxCues) {
+        if (cue.start >= prev && cue.start < t) {
+          const a = new Audio(cue.url);
+          a.volume = Math.min(1, cue.volume);
+          a.play().catch(() => {});
+        }
+      }
+    },
+    [sfxCues]
+  );
+
   // Sync voiceover element to video time
   const syncVoiceToTime = useCallback(
     (vidTime: number, shouldPlay: boolean) => {
@@ -211,13 +250,14 @@ export function App() {
           const t = videoRef.current.currentTime;
           setCurrentTime(t);
           syncVoiceToTime(t, true);
+          triggerLiveSfx(t);
         }
         raf = requestAnimationFrame(draw);
       }
     };
     draw();
     return () => cancelAnimationFrame(raf);
-  }, [isPlaying, currentTime, cues, subStyle, meta, mode, syncVoiceToTime]);
+  }, [isPlaying, currentTime, cues, subStyle, meta, mode, syncVoiceToTime, triggerLiveSfx]);
 
   const handleLoadVideo = useCallback(async (file: File) => {
     if (!file.type.startsWith('video/') && !/\.(mp4|mov|webm|mkv|m4v)$/i.test(file.name)) {
@@ -305,15 +345,21 @@ export function App() {
     const v = videoRef.current;
     if (!v || isBusy) return;
     if (v.paused) {
+      lastSfxTimeRef.current = v.currentTime;
       v.play().catch(() => {});
       syncVoiceToTime(v.currentTime, true);
+      if (bgmAudioRef.current && bgmUrl) {
+        bgmAudioRef.current.currentTime = v.currentTime % Math.max(1, bgmAudioRef.current.duration || 16);
+        bgmAudioRef.current.play().catch(() => {});
+      }
       setIsPlaying(true);
     } else {
       v.pause();
       audioRef.current?.pause();
+      bgmAudioRef.current?.pause();
       setIsPlaying(false);
     }
-  }, [isBusy, syncVoiceToTime]);
+  }, [isBusy, syncVoiceToTime, bgmUrl]);
 
   const seekTo = useCallback(
     (t: number) => {
@@ -421,6 +467,9 @@ export function App() {
         videoVolume,
         voiceVolume,
         voiceOffset,
+        bgmUrl,
+        bgmVolume,
+        sfxCues,
         duration: meta.duration,
         width: meta.width,
         height: meta.height,
@@ -570,8 +619,48 @@ export function App() {
           e.target.value = '';
         }}
       />
-      {/* Synced Voiceover Audio Element */}
+      {/* Hidden SFX & BGM File Inputs */}
+      <input
+        ref={sfxInputRef}
+        type="file"
+        accept="audio/*,.wav,.mp3,.m4a,.ogg"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            const url = URL.createObjectURL(f);
+            const nc: SfxCue = {
+              id: `sfx_${Date.now()}`,
+              name: f.name.replace(/\.[^/.]+$/, ''),
+              url,
+              start: Math.round(currentTime * 100) / 100,
+              volume: 0.85,
+            };
+            setSfxCues((prev) => [...prev, nc].sort((a, b) => a.start - b.start));
+            setSelectedSfxId(nc.id);
+            setStatusBanner({ type: 'success', text: `Added custom SFX "${nc.name}" at ${nc.start.toFixed(2)}s` });
+          }
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={bgmInputRef}
+        type="file"
+        accept="audio/*,.wav,.mp3,.m4a,.ogg"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            setBgmUrl(URL.createObjectURL(f));
+            setBgmName(f.name);
+            setStatusBanner({ type: 'success', text: `Loaded BGM "${f.name}"` });
+          }
+          e.target.value = '';
+        }}
+      />
+      {/* Synced Voiceover & BGM Audio Elements */}
       {voiceUrl && <audio ref={audioRef} src={voiceUrl} preload="auto" />}
+      {bgmUrl && <audio ref={bgmAudioRef} src={bgmUrl} loop preload="auto" />}
 
       {/* TOP STUDIO HEADER */}
       <header className="h-15 shrink-0 border-b border-white/[0.08] bg-[#0a0c12]/95 backdrop-blur-md px-4 flex items-center justify-between gap-3">
@@ -939,6 +1028,41 @@ export function App() {
                 </span>
               </div>
 
+              {/* A2: SFX TRACK */}
+              {mode === 'editor' && (
+                <div className="relative h-7 rounded-lg bg-[#10121b] border border-white/10 overflow-hidden">
+                  {sfxCues.length > 0 && meta ? (
+                    sfxCues.map((c) => {
+                      const left = (c.start / Math.max(0.1, meta.duration)) * 100;
+                      const isSel = c.id === selectedSfxId;
+                      return (
+                        <div
+                          key={c.id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedSfxId(c.id);
+                            setEditorTab('sfx');
+                            seekTo(c.start);
+                          }}
+                          style={{ left: `${Math.min(94, left)}%` }}
+                          className={`absolute top-0.5 bottom-0.5 px-1.5 rounded flex items-center text-[9px] font-mono whitespace-nowrap border transition ${
+                            isSel
+                              ? 'bg-fuchsia-500/40 border-fuchsia-300 text-white font-bold'
+                              : 'bg-violet-500/25 border-violet-400/40 text-violet-100 hover:bg-violet-500/40'
+                          }`}
+                        >
+                          ⚡ {c.name}
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-[10px] font-mono text-zinc-500">
+                      A2 • SFX TRACK {bgmName ? `(BGM: ${bgmName})` : '(DROP SFX FROM INSPECTOR)'}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* T1: BANGLA SUBTITLES TRACK */}
               {mode === 'editor' && (
                 <div className="relative h-8 rounded-lg bg-[#10121b] border border-white/10 overflow-hidden">
@@ -992,18 +1116,19 @@ export function App() {
           {mode === 'editor' ? (
             <>
               {/* Editor Inspector Tabs */}
-              <div className="p-2 border-b border-white/[0.08] grid grid-cols-3 gap-1 bg-[#090b10]">
+              <div className="p-2 border-b border-white/[0.08] grid grid-cols-4 gap-1 bg-[#090b10]">
                 {[
-                  { id: 'voice', label: 'Voiceover', icon: AudioWaveform },
-                  { id: 'subtitles', label: 'Subtitles', icon: Type },
-                  { id: 'style', label: 'Bangla Font', icon: Palette },
+                  { id: 'voice', label: 'Voice', icon: AudioWaveform },
+                  { id: 'sfx', label: 'SFX', icon: Music },
+                  { id: 'subtitles', label: 'Subs', icon: Type },
+                  { id: 'style', label: 'Font', icon: Palette },
                 ].map((t) => {
                   const Icon = t.icon;
                   return (
                     <button
                       key={t.id}
                       onClick={() => setEditorTab(t.id as EditorTab)}
-                      className={`py-2 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                      className={`py-2 px-1.5 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 transition cursor-pointer ${
                         editorTab === t.id
                           ? 'bg-amber-500/20 text-amber-300 border border-amber-400/35'
                           : 'text-zinc-400 hover:text-white hover:bg-white/[0.04]'
@@ -1105,6 +1230,177 @@ export function App() {
                           className="w-full accent-cyan-400 cursor-pointer"
                         />
                       </div>
+                    </div>
+                  </>
+                )}
+
+                {editorTab === 'sfx' && (
+                  <>
+                    {/* Background Music (BGM) Card */}
+                    <div className="rounded-xl bg-white/[0.03] border border-white/10 p-3 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
+                          <Music className="w-3.5 h-3.5 text-violet-400" /> Background Music (BGM)
+                        </span>
+                        {bgmUrl && (
+                          <button
+                            onClick={() => { setBgmUrl(null); setBgmName(null); bgmAudioRef.current?.pause(); }}
+                            className="text-[10px] text-rose-400 hover:underline cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex gap-1.5">
+                        <button
+                          onClick={() => {
+                            setBgmUrl(STUDIO_BGM_PRESET.url);
+                            setBgmName(STUDIO_BGM_PRESET.name);
+                            setStatusBanner({ type: 'success', text: `Loaded "${STUDIO_BGM_PRESET.name}"` });
+                          }}
+                          className="flex-1 py-1.5 px-2 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/35 text-[11px] font-semibold text-violet-200 cursor-pointer"
+                        >
+                          Zack D. Curious BGM
+                        </button>
+                        <button
+                          onClick={() => bgmInputRef.current?.click()}
+                          className="py-1.5 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] text-zinc-200 cursor-pointer"
+                        >
+                          Upload BGM
+                        </button>
+                      </div>
+                      {bgmName && (
+                        <div className="space-y-1 pt-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-violet-300 truncate max-w-[180px]">{bgmName}</span>
+                            <span className="font-mono text-zinc-300">{Math.round(bgmVolume * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={0.6}
+                            step={0.02}
+                            value={bgmVolume}
+                            onChange={(e) => setBgmVolume(Number(e.target.value))}
+                            className="w-full accent-violet-400 cursor-pointer"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Built-in Studio SFX Soundboard (15 Zack D. & Medical WAVs) */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-zinc-200">Studio SFX Soundboard (15)</span>
+                        <button
+                          onClick={() => sfxInputRef.current?.click()}
+                          className="px-2 py-1 rounded-md bg-white/[0.07] hover:bg-white/[0.12] text-[10px] text-amber-300 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Upload className="w-3 h-3" /> Custom SFX
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 max-h-[210px] overflow-y-auto pr-1">
+                        {STUDIO_SFX_LIBRARY.map((s) => (
+                          <div
+                            key={s.id}
+                            className="flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg bg-white/[0.03] border border-white/10 hover:border-violet-400/40"
+                          >
+                            <button
+                              title="Preview SFX"
+                              onClick={() => {
+                                const a = new Audio(s.url);
+                                a.volume = 0.85;
+                                a.play().catch(() => {});
+                              }}
+                              className="flex items-center gap-1 text-[11px] text-zinc-200 hover:text-amber-300 truncate cursor-pointer"
+                            >
+                              <Play className="w-2.5 h-2.5 shrink-0 text-violet-400" />
+                              <span className="truncate">{s.label}</span>
+                            </button>
+                            <button
+                              title="Drop at Playhead"
+                              onClick={() => {
+                                const nc: SfxCue = {
+                                  id: `sfx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                                  name: s.label,
+                                  url: s.url,
+                                  start: Math.round(currentTime * 100) / 100,
+                                  volume: 0.8,
+                                };
+                                setSfxCues((prev) => [...prev, nc].sort((a, b) => a.start - b.start));
+                                setSelectedSfxId(nc.id);
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-violet-500/25 hover:bg-violet-500/45 text-[10px] font-mono text-violet-100 cursor-pointer shrink-0"
+                            >
+                              +
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Placed SFX Timeline Cues */}
+                    <div className="space-y-1.5 pt-2 border-t border-white/[0.06]">
+                      <div className="text-xs font-semibold text-zinc-300">
+                        Placed SFX on Timeline ({sfxCues.length})
+                      </div>
+                      {sfxCues.length === 0 ? (
+                        <p className="text-[11px] text-zinc-500">
+                          Move the playhead to any moment and click &ldquo;+&rdquo; on any SFX above to drop it into your timeline.
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-[180px] overflow-y-auto pr-1">
+                          {sfxCues.map((c) => (
+                            <div
+                              key={c.id}
+                              onClick={() => setSelectedSfxId(c.id)}
+                              className={`rounded-lg p-2 border flex items-center justify-between gap-2 text-[11px] ${
+                                c.id === selectedSfxId
+                                  ? 'bg-violet-500/15 border-violet-400/50'
+                                  : 'bg-white/[0.02] border-white/[0.08]'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="font-medium text-zinc-200 truncate">⚡ {c.name}</div>
+                                <div className="flex items-center gap-1.5 mt-1 font-mono text-[10px]">
+                                  <span className="text-zinc-500">@</span>
+                                  <input
+                                    type="number"
+                                    step={0.1}
+                                    value={c.start}
+                                    onChange={(e) =>
+                                      setSfxCues((prev) =>
+                                        prev.map((x) => (x.id === c.id ? { ...x, start: Math.max(0, Number(e.target.value)) } : x))
+                                      )
+                                    }
+                                    className="w-14 px-1 py-0.5 rounded bg-black/50 border border-white/10 text-amber-300"
+                                  />
+                                  <span className="text-zinc-500">s</span>
+                                  <input
+                                    type="range"
+                                    min={0.1}
+                                    max={1.5}
+                                    step={0.05}
+                                    value={c.volume}
+                                    onChange={(e) =>
+                                      setSfxCues((prev) =>
+                                        prev.map((x) => (x.id === c.id ? { ...x, volume: Number(e.target.value) } : x))
+                                      )
+                                    }
+                                    className="w-16 accent-violet-400 cursor-pointer"
+                                  />
+                                </div>
+                              </div>
+                              <button
+                                onClick={() => setSfxCues((prev) => prev.filter((x) => x.id !== c.id))}
+                                className="text-zinc-500 hover:text-rose-400 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </>
                 )}

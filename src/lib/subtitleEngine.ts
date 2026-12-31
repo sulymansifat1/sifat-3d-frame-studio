@@ -272,12 +272,53 @@ export function exportCuesToSrt(cues: SubtitleCue[], fileName: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
+export interface SfxPreset {
+  id: string;
+  label: string;
+  category: 'medical' | 'cinematic';
+  url: string;
+}
+
+export const STUDIO_SFX_LIBRARY: SfxPreset[] = [
+  { id: 'needle_stitch', label: 'Needle Stitch', category: 'medical', url: '/sfx/needle_stitch.wav' },
+  { id: 'thread_pull', label: 'Thread Pull', category: 'medical', url: '/sfx/thread_pull.wav' },
+  { id: 'scissors_snip', label: 'Scissors Snip', category: 'medical', url: '/sfx/scissors_snip.wav' },
+  { id: 'thread_tighten', label: 'Thread Tighten', category: 'medical', url: '/sfx/thread_tighten.wav' },
+  { id: 'flesh_swell', label: 'Flesh Swell', category: 'medical', url: '/sfx/flesh_swell.wav' },
+  { id: 'wet_squish', label: 'Wet Squish', category: 'medical', url: '/sfx/wet_squish.wav' },
+  { id: 'collagen_grow', label: 'Collagen Grow', category: 'medical', url: '/sfx/collagen_grow.wav' },
+  { id: 'vessel_pulse', label: 'Vessel Pulse', category: 'medical', url: '/sfx/vessel_pulse.wav' },
+  { id: 'heal_shimmer', label: 'Heal Shimmer', category: 'medical', url: '/sfx/heal_shimmer.wav' },
+  { id: 'stitch_pop', label: 'Stitch Pop', category: 'medical', url: '/sfx/stitch_pop.wav' },
+  { id: 'whoosh', label: 'Camera Whoosh', category: 'cinematic', url: '/sfx/whoosh.wav' },
+  { id: 'thud', label: 'Impact Thud', category: 'cinematic', url: '/sfx/thud.wav' },
+  { id: 'crack', label: 'Snap / Crack', category: 'cinematic', url: '/sfx/crack.wav' },
+  { id: 'zap', label: 'Nerve Zap', category: 'cinematic', url: '/sfx/zap.wav' },
+  { id: 'heartbeat', label: 'Heartbeat', category: 'cinematic', url: '/sfx/heartbeat.wav' },
+];
+
+export const STUDIO_BGM_PRESET = {
+  name: 'Zack D. Curious Pluck (Loop)',
+  url: '/sfx/zack_curious_bgm.wav',
+};
+
+export interface SfxCue {
+  id: string;
+  name: string;
+  url: string;
+  start: number;  // seconds on video timeline
+  volume: number; // 0..1.5
+}
+
 export interface VideoExportOptions {
   videoUrl: string;
   voiceUrl: string | null;
   videoVolume: number;
   voiceVolume: number;
   voiceOffset: number;
+  bgmUrl: string | null;
+  bgmVolume: number;
+  sfxCues: SfxCue[];
   duration: number;
   width: number;
   height: number;
@@ -333,6 +374,43 @@ export async function exportEditedVideo(opts: VideoExportOptions): Promise<{ fil
     voiceBufferSource.connect(vGain).connect(dest);
   }
 
+  // Optional looped Background Music (BGM)
+  let bgmSource: AudioBufferSourceNode | null = null;
+  if (opts.bgmUrl && opts.bgmVolume > 0.001) {
+    try {
+      const resp = await fetch(opts.bgmUrl);
+      const arr = await resp.arrayBuffer();
+      const decoded = await audioCtx.decodeAudioData(arr);
+      bgmSource = audioCtx.createBufferSource();
+      bgmSource.buffer = decoded;
+      bgmSource.loop = true;
+      const bGain = audioCtx.createGain();
+      bGain.gain.value = opts.bgmVolume;
+      bgmSource.connect(bGain).connect(dest);
+    } catch {}
+  }
+
+  // Decode & prepare all placed SFX cues at their exact timestamps!
+  const sfxNodes: { src: AudioBufferSourceNode; start: number }[] = [];
+  const sfxBufCache = new Map<string, AudioBuffer>();
+  for (const cue of opts.sfxCues || []) {
+    try {
+      let buf = sfxBufCache.get(cue.url);
+      if (!buf) {
+        const resp = await fetch(cue.url);
+        const arr = await resp.arrayBuffer();
+        buf = await audioCtx.decodeAudioData(arr);
+        sfxBufCache.set(cue.url, buf);
+      }
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf;
+      const g = audioCtx.createGain();
+      g.gain.value = cue.volume;
+      src.connect(g).connect(dest);
+      sfxNodes.push({ src, start: Math.max(0, cue.start) });
+    } catch {}
+  }
+
   const canvasStream = canvas.captureStream(30);
   const combined = new MediaStream([
     ...canvasStream.getVideoTracks(),
@@ -370,13 +448,19 @@ export async function exportEditedVideo(opts: VideoExportOptions): Promise<{ fil
   recorder.start(250);
   video.currentTime = 0;
 
-  // Start voiceover with exact offset
+  const baseNow = audioCtx.currentTime;
   if (voiceBufferSource) {
     if (opts.voiceOffset >= 0) {
-      voiceBufferSource.start(audioCtx.currentTime + opts.voiceOffset);
+      voiceBufferSource.start(baseNow + opts.voiceOffset);
     } else {
-      voiceBufferSource.start(audioCtx.currentTime, Math.abs(opts.voiceOffset));
+      voiceBufferSource.start(baseNow, Math.abs(opts.voiceOffset));
     }
+  }
+  if (bgmSource) {
+    bgmSource.start(baseNow);
+  }
+  for (const item of sfxNodes) {
+    item.src.start(baseNow + item.start);
   }
   await video.play();
 
@@ -388,6 +472,8 @@ export async function exportEditedVideo(opts: VideoExportOptions): Promise<{ fil
       cancelAnimationFrame(rafId);
       video.pause();
       try { voiceBufferSource?.stop(); } catch {}
+      try { bgmSource?.stop(); } catch {}
+      for (const item of sfxNodes) { try { item.src.stop(); } catch {} }
       if (recorder.state !== 'inactive') recorder.stop();
     };
 
