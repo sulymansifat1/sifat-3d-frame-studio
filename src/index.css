@@ -2,8 +2,8 @@
 
 @layer base {
   body {
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-    background-color: #08090d;
+    font-family: 'Inter', 'Hind Siliguri', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #07080c;
     color: #f4f4f5;
     overflow-x: hidden;
   }
@@ -15,25 +15,25 @@
   }
 }
 
-/* Studio scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0d0f16;
+  background: #0b0d14;
 }
 ::-webkit-scrollbar-thumb {
-  background: #272a36;
+  background: #252938;
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3f4457;
+  background: #3d435a;
 }
 
 .studio-grid {
   background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
-  background-size: 24px 24px;
+    radial-gradient(circle at 50% 0%, rgba(245, 158, 11, 0.06), transparent 55%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.022) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px, 24px 24px;
 }

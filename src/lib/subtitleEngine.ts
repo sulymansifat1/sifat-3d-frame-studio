@@ -1,0 +1,464 @@
+export interface BanglaFontOption {
+  id: string;
+  label: string;
+  family: string;
+  weight: number;
+  preview: string;
+}
+
+export const BANGLA_FONTS: BanglaFontOption[] = [
+  { id: 'hind', label: 'Hind Siliguri Bold', family: '"Hind Siliguri", sans-serif', weight: 700, preview: 'সেলাই যেভাবে কাজ করে' },
+  { id: 'baloo', label: 'Baloo Da 2 ExtraBold', family: '"Baloo Da 2", sans-serif', weight: 800, preview: 'সেলাই যেভাবে কাজ করে' },
+  { id: 'anek', label: 'Anek Bangla Bold', family: '"Anek Bangla", sans-serif', weight: 800, preview: 'সেলাই যেভাবে কাজ করে' },
+  { id: 'noto', label: 'Noto Sans Bengali', family: '"Noto Sans Bengali", sans-serif', weight: 800, preview: 'সেলাই যেভাবে কাজ করে' },
+  { id: 'tiro', label: 'Tiro Bangla Editorial', family: '"Tiro Bangla", serif', weight: 400, preview: 'সেলাই যেভাবে কাজ করে' },
+  { id: 'galada', label: 'Galada Display', family: '"Galada", cursive', weight: 400, preview: 'সেলাই যেভাবে কাজ করে' },
+];
+
+export interface SubtitleCue {
+  id: string;
+  start: number; // seconds
+  end: number;   // seconds
+  text: string;
+}
+
+export interface SubtitleStyle {
+  fontId: string;
+  fontSize: number;      // px at 1080 width
+  yPercent: number;      // 10..92 (% from top)
+  fillColor: string;
+  activeColor: string;
+  strokeColor: string;
+  strokeWidth: number;
+  bgBox: boolean;
+  bgColor: string;
+  wordPop: boolean;
+  goldWords: string;     // comma-separated Bangla/English words
+  cyanWords: string;
+  redWords: string;
+}
+
+export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
+  fontId: 'baloo',
+  fontSize: 66,
+  yPercent: 78,
+  fillColor: '#FFFFFF',
+  activeColor: '#FFE033',
+  strokeColor: '#0E1015',
+  strokeWidth: 10,
+  bgBox: false,
+  bgColor: 'rgba(8, 10, 16, 0.72)',
+  wordPop: true,
+  goldWords: 'সেলাই, কোলাজেন, রক্তনালী, ওয়ার্ল্ড রেকর্ড',
+  cyanWords: 'নতুন কোষগুলো, কানেক্টিভ টিস্যু, চামড়া',
+  redWords: 'ক্ষতের, ফুলে লাল, কেটে খুলে',
+};
+
+/**
+ * Decodes an uploaded voiceover audio file into normalized amplitude peaks (for visual NLE waveform).
+ */
+export async function decodeAudioWaveform(file: File, buckets = 240): Promise<{
+  duration: number;
+  peaks: number[];
+}> {
+  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const ctx = new AudioCtx();
+  try {
+    const arr = await file.arrayBuffer();
+    const audioBuf = await ctx.decodeAudioData(arr);
+    const ch = audioBuf.getChannelData(0);
+    const step = Math.max(1, Math.floor(ch.length / buckets));
+    const peaks: number[] = [];
+    let maxPeak = 0.001;
+    for (let i = 0; i < buckets; i++) {
+      let peak = 0;
+      const start = i * step;
+      const end = Math.min(ch.length, start + step);
+      for (let j = start; j < end; j++) {
+        const v = Math.abs(ch[j]);
+        if (v > peak) peak = v;
+      }
+      peaks.push(peak);
+      if (peak > maxPeak) maxPeak = peak;
+    }
+    return {
+      duration: audioBuf.duration,
+      peaks: peaks.map((p) => p / maxPeak),
+    };
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
+
+/**
+ * Splits a Bangla/English script into crisp 3-4 word viral Shorts subtitle cues
+ * weighted by character length across the target audio/video duration.
+ */
+export function autoGenerateCues(
+  script: string,
+  totalDuration: number,
+  wordsPerCue = 3,
+  startOffset = 0.1
+): SubtitleCue[] {
+  const clean = script
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\.\.\./g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return [];
+
+  // Split into natural clauses first, then chunk each clause into 2-4 word viral pieces
+  const rawWords = clean.split(' ').filter(Boolean);
+  const chunks: string[] = [];
+  let buf: string[] = [];
+
+  for (const w of rawWords) {
+    buf.push(w);
+    const endsClause = /[।,?!;—–-]$/.test(w);
+    if (buf.length >= wordsPerCue || (endsClause && buf.length >= 2)) {
+      chunks.push(buf.join(' '));
+      buf = [];
+    }
+  }
+  if (buf.length) chunks.push(buf.join(' '));
+
+  const usable = Math.max(1, totalDuration - startOffset - 0.15);
+  const weights = chunks.map((c) => Math.max(4, c.replace(/\s+/g, '').length));
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+
+  let cursor = startOffset;
+  return chunks.map((text, idx) => {
+    const dur = (weights[idx] / totalWeight) * usable;
+    const start = Math.round(cursor * 100) / 100;
+    cursor += dur;
+    const end = Math.round(Math.min(totalDuration, cursor) * 100) / 100;
+    return {
+      id: `cue_${idx + 1}_${Date.now()}`,
+      start,
+      end: Math.max(start + 0.15, end),
+      text,
+    };
+  });
+}
+
+function parseKeywordList(csv: string): string[] {
+  return csv
+    .split(/[,।\n]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function pickWordColor(word: string, style: SubtitleStyle, isActive: boolean): string {
+  const clean = word.replace(/[।,.!?;:"'()—–-]+/g, '').toLowerCase();
+  const reds = parseKeywordList(style.redWords);
+  const golds = parseKeywordList(style.goldWords);
+  const cyans = parseKeywordList(style.cyanWords);
+
+  if (reds.some((k) => clean.includes(k) || k.includes(clean) && clean.length >= 3)) return '#FF5449';
+  if (golds.some((k) => clean.includes(k) || k.includes(clean) && clean.length >= 3)) return '#FFE033';
+  if (cyans.some((k) => clean.includes(k) || k.includes(clean) && clean.length >= 3)) return '#5CF2FF';
+  return isActive && style.wordPop ? style.activeColor : style.fillColor;
+}
+
+/**
+ * Draws the active Bangla subtitle cue onto any 2D canvas (live preview OR full-res export).
+ */
+export function renderSubtitleOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  time: number,
+  cues: SubtitleCue[],
+  style: SubtitleStyle
+) {
+  const cue = cues.find((c) => time >= c.start && time <= c.end);
+  if (!cue || !cue.text.trim()) return;
+
+  const font = BANGLA_FONTS.find((f) => f.id === style.fontId) ?? BANGLA_FONTS[0];
+  const scale = width / 1080;
+  let fs = Math.round(style.fontSize * scale);
+  ctx.save();
+  ctx.font = `${font.weight} ${fs}px ${font.family}`;
+
+  const words = cue.text.trim().split(/\s+/);
+  const maxLineW = width * 0.88;
+  const fullW = ctx.measureText(cue.text.trim()).width;
+  if (fullW > maxLineW) {
+    fs = Math.max(18, Math.floor((fs * maxLineW) / fullW));
+    ctx.font = `${font.weight} ${fs}px ${font.family}`;
+  }
+
+  const spW = ctx.measureText(' ').width;
+  const widths = words.map((w) => ctx.measureText(w).width);
+  const totalW = widths.reduce((a, b) => a + b, 0) + spW * Math.max(0, words.length - 1);
+
+  const centerY = (height * style.yPercent) / 100;
+
+  if (style.bgBox) {
+    const padX = 24 * scale;
+    const padY = 14 * scale;
+    const boxW = totalW + padX * 2;
+    const boxH = fs * 1.38 + padY;
+    const bx = (width - boxW) / 2;
+    const by = centerY - boxH / 2;
+    ctx.fillStyle = style.bgColor;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, boxW, boxH, 16 * scale);
+    ctx.fill();
+  }
+
+  const cueProgress = Math.max(0, Math.min(0.999, (time - cue.start) / Math.max(0.05, cue.end - cue.start)));
+  const activeIdx = Math.floor(cueProgress * words.length);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.miterLimit = 2;
+
+  let curX = (width - totalW) / 2;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const cx = curX + widths[i] / 2;
+    const isAct = i === activeIdx;
+    const fill = pickWordColor(w, style, isAct);
+
+    ctx.save();
+    ctx.translate(cx, centerY);
+    if (isAct && style.wordPop) {
+      ctx.scale(1.09, 1.09);
+    }
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+    ctx.shadowBlur = 14 * scale;
+    ctx.shadowOffsetY = 4 * scale;
+
+    if (style.strokeWidth > 0) {
+      ctx.strokeStyle = style.strokeColor;
+      ctx.lineWidth = style.strokeWidth * scale;
+      ctx.strokeText(w, 0, 0);
+    }
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = fill;
+    ctx.fillText(w, 0, 0);
+    ctx.restore();
+
+    curX += widths[i] + spW;
+  }
+
+  ctx.restore();
+}
+
+function fmtSrtTime(sec: number): string {
+  const s = Math.max(0, sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sc = Math.floor(s % 60);
+  const ms = Math.round((s - Math.floor(s)) * 1000);
+  const p = (n: number, d = 2) => String(n).padStart(d, '0');
+  return `${p(h)}:${p(m)}:${p(sc)},${p(ms, 3)}`;
+}
+
+export function exportCuesToSrt(cues: SubtitleCue[], fileName: string) {
+  const lines = cues.map(
+    (c, i) => `${i + 1}\n${fmtSrtTime(c.start)} --> ${fmtSrtTime(c.end)}\n${c.text}\n`
+  );
+  const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+export interface VideoExportOptions {
+  videoUrl: string;
+  voiceUrl: string | null;
+  videoVolume: number;
+  voiceVolume: number;
+  voiceOffset: number;
+  duration: number;
+  width: number;
+  height: number;
+  cues: SubtitleCue[];
+  style: SubtitleStyle;
+  baseName: string;
+  signal: AbortSignal;
+  onProgress: (percent: number, timeSec: number) => void;
+}
+
+/**
+ * Renders the final composited video (Original Video + Burned-in Colored Bangla Subtitles + Synced Bangla Voiceover Audio)
+ * entirely in the browser at full native resolution and downloads/saves locally.
+ */
+export async function exportEditedVideo(opts: VideoExportOptions): Promise<{ fileName: string; sizeBytes: number }> {
+  const canvas = document.createElement('canvas');
+  canvas.width = opts.width;
+  canvas.height = opts.height;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) throw new Error('Canvas 2D context unavailable');
+
+  const video = document.createElement('video');
+  video.src = opts.videoUrl;
+  video.crossOrigin = 'anonymous';
+  video.playsInline = true;
+  video.muted = false;
+  video.volume = 1;
+
+  await new Promise<void>((res, rej) => {
+    video.onloadeddata = () => res();
+    video.onerror = () => rej(new Error('Failed to load video for export'));
+  });
+
+  // Set up Web Audio graph to mix original video audio + synced Bangla voiceover
+  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const audioCtx = new AudioCtx();
+  const dest = audioCtx.createMediaStreamDestination();
+
+  const vidSrc = audioCtx.createMediaElementSource(video);
+  const vidGain = audioCtx.createGain();
+  vidGain.gain.value = opts.videoVolume;
+  vidSrc.connect(vidGain).connect(dest);
+
+  let voiceBufferSource: AudioBufferSourceNode | null = null;
+  if (opts.voiceUrl) {
+    const resp = await fetch(opts.voiceUrl);
+    const arr = await resp.arrayBuffer();
+    const decoded = await audioCtx.decodeAudioData(arr);
+    voiceBufferSource = audioCtx.createBufferSource();
+    voiceBufferSource.buffer = decoded;
+    const vGain = audioCtx.createGain();
+    vGain.gain.value = opts.voiceVolume;
+    voiceBufferSource.connect(vGain).connect(dest);
+  }
+
+  const canvasStream = canvas.captureStream(30);
+  const combined = new MediaStream([
+    ...canvasStream.getVideoTracks(),
+    ...dest.stream.getAudioTracks(),
+  ]);
+
+  // Prefer MP4 H.264 if Chrome supports it, otherwise crisp high-bitrate VP9 WebM
+  const mimeCandidates = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ];
+  const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm';
+  const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+
+  const recorder = new MediaRecorder(combined, {
+    mimeType,
+    videoBitsPerSecond: 12_000_000,
+    audioBitsPerSecond: 192_000,
+  });
+  const chunks: BlobPart[] = [];
+  recorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) chunks.push(e.data);
+  };
+
+  const recDone = new Promise<Blob>((resolve, reject) => {
+    recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
+    recorder.onerror = (ev) => reject(ev);
+  });
+
+  await audioCtx.resume();
+  recorder.start(250);
+  video.currentTime = 0;
+
+  // Start voiceover with exact offset
+  if (voiceBufferSource) {
+    if (opts.voiceOffset >= 0) {
+      voiceBufferSource.start(audioCtx.currentTime + opts.voiceOffset);
+    } else {
+      voiceBufferSource.start(audioCtx.currentTime, Math.abs(opts.voiceOffset));
+    }
+  }
+  await video.play();
+
+  const totalDur = Math.max(0.5, opts.duration);
+  let rafId = 0;
+
+  await new Promise<void>((resolve, reject) => {
+    const stopAll = () => {
+      cancelAnimationFrame(rafId);
+      video.pause();
+      try { voiceBufferSource?.stop(); } catch {}
+      if (recorder.state !== 'inactive') recorder.stop();
+    };
+
+    const onAbort = () => {
+      stopAll();
+      reject(new DOMException('Export cancelled', 'AbortError'));
+    };
+    opts.signal.addEventListener('abort', onAbort, { once: true });
+
+    const drawLoop = () => {
+      if (opts.signal.aborted) return;
+      const t = video.currentTime;
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      renderSubtitleOnCanvas(ctx, canvas.width, canvas.height, t, opts.cues, opts.style);
+      opts.onProgress(Math.min(99, (t / totalDur) * 100), t);
+
+      if (video.ended || t >= totalDur - 0.04) {
+        opts.signal.removeEventListener('abort', onAbort);
+        stopAll();
+        opts.onProgress(100, totalDur);
+        resolve();
+        return;
+      }
+      rafId = requestAnimationFrame(drawLoop);
+    };
+    rafId = requestAnimationFrame(drawLoop);
+  });
+
+  const finalBlob = await recDone;
+  await audioCtx.close().catch(() => {});
+  video.removeAttribute('src');
+  video.load();
+
+  const fileName = `${opts.baseName}_sifat3d_bangla.${ext}`;
+
+  // Try native Save File Picker so user can save directly into their chosen folder, else auto-download
+  const w = window as unknown as {
+    showSaveFilePicker?: (o: unknown) => Promise<{
+      createWritable: () => Promise<{ write: (b: Blob) => Promise<void>; close: () => Promise<void> }>;
+    }>;
+  };
+  if (typeof w.showSaveFilePicker === 'function') {
+    try {
+      const handle = await w.showSaveFilePicker({
+        suggestedName: fileName,
+        types: [
+          {
+            description: ext === 'mp4' ? 'MP4 Video' : 'WebM Video',
+            accept: { [ext === 'mp4' ? 'video/mp4' : 'video/webm']: [`.${ext}`] },
+          },
+        ],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(finalBlob);
+      await writable.close();
+      return { fileName, sizeBytes: finalBlob.size };
+    } catch (e: unknown) {
+      if ((e as { name?: string })?.name === 'AbortError') {
+        // Fallback to normal browser download if user dismissed picker? No, let them save via download
+      }
+    }
+  }
+
+  const dlUrl = URL.createObjectURL(finalBlob);
+  const a = document.createElement('a');
+  a.href = dlUrl;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(dlUrl), 6000);
+
+  return { fileName, sizeBytes: finalBlob.size };
+}
