@@ -22,8 +22,25 @@ export interface SubtitleCue {
   text: string;
 }
 
+export type SubtitleAnimationId = 'pop-bounce' | 'word-reveal' | 'pill-box' | 'slide-snap' | 'zoom-slam';
+
+export interface SubtitleAnimationOption {
+  id: SubtitleAnimationId;
+  label: string;
+  desc: string;
+}
+
+export const SUBTITLE_ANIMATIONS: SubtitleAnimationOption[] = [
+  { id: 'pop-bounce', label: 'Spring Pop', desc: 'Fast viral bounce-in' },
+  { id: 'word-reveal', label: 'Word Pop-In', desc: 'Words pop one-by-one' },
+  { id: 'pill-box', label: 'Highlight Pill', desc: 'CapCut active pill box' },
+  { id: 'slide-snap', label: 'Snappy Slide', desc: 'Crisp slide-up reveal' },
+  { id: 'zoom-slam', label: 'Impact Slam', desc: 'Punchy zoom-in hook' },
+];
+
 export interface SubtitleStyle {
   fontId: string;
+  animation: SubtitleAnimationId;
   fontSize: number;      // px at 1080 width
   yPercent: number;      // 10..92 (% from top)
   fillColor: string;
@@ -40,6 +57,7 @@ export interface SubtitleStyle {
 
 export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
   fontId: 'baloo',
+  animation: 'word-reveal',
   fontSize: 66,
   yPercent: 78,
   fillColor: '#FFFFFF',
@@ -160,8 +178,21 @@ function pickWordColor(word: string, style: SubtitleStyle, isActive: boolean): s
   return isActive && style.wordPop ? style.activeColor : style.fillColor;
 }
 
+function easeOutBack(x: number): number {
+  const c1 = 2.1;
+  const c3 = c1 + 1;
+  const t = Math.max(0, Math.min(1, x));
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+}
+
+function easeOutCubic(x: number): number {
+  const t = Math.max(0, Math.min(1, x));
+  return 1 - Math.pow(1 - t, 3);
+}
+
 /**
- * Draws the active Bangla subtitle cue onto any 2D canvas (live preview OR full-res export).
+ * Draws the active Bangla subtitle cue onto any 2D canvas (live preview OR full-res export)
+ * with snappy, modern viral Shorts kinetic animations.
  */
 export function renderSubtitleOnCanvas(
   ctx: CanvasRenderingContext2D,
@@ -175,6 +206,7 @@ export function renderSubtitleOnCanvas(
   if (!cue || !cue.text.trim()) return;
 
   const font = BANGLA_FONTS.find((f) => f.id === style.fontId) ?? BANGLA_FONTS[0];
+  const anim: SubtitleAnimationId = style.animation || 'word-reveal';
   const scale = width / 1080;
   let fs = Math.round(style.fontSize * scale);
   ctx.save();
@@ -193,22 +225,56 @@ export function renderSubtitleOnCanvas(
   const totalW = widths.reduce((a, b) => a + b, 0) + spW * Math.max(0, words.length - 1);
 
   const centerY = (height * style.yPercent) / 100;
+  const elapsed = Math.max(0, time - cue.start);
+  const cueDur = Math.max(0.08, cue.end - cue.start);
+  const cueProgress = Math.max(0, Math.min(0.999, elapsed / cueDur));
+  const activeIdx = Math.floor(cueProgress * words.length);
+  const wordDur = cueDur / Math.max(1, words.length);
+  const wordElapsed = Math.max(0, elapsed - activeIdx * wordDur);
+
+  // Fast, punchy cue-level entrance transforms (90ms - 115ms)
+  let groupScale = 1;
+  let groupOffsetY = 0;
+  let groupAlpha = 1;
+
+  if (anim === 'pop-bounce') {
+    const p = Math.min(1, elapsed / 0.105);
+    groupScale = 0.62 + 0.38 * easeOutBack(p);
+    groupOffsetY = (1 - easeOutCubic(p)) * 18 * scale;
+    groupAlpha = Math.min(1, elapsed / 0.045);
+  } else if (anim === 'slide-snap') {
+    const p = Math.min(1, elapsed / 0.11);
+    const e = easeOutCubic(p);
+    groupOffsetY = (1 - e) * 30 * scale;
+    groupAlpha = e;
+  } else if (anim === 'zoom-slam') {
+    const p = Math.min(1, elapsed / 0.09);
+    const e = easeOutCubic(p);
+    groupScale = 1.28 - 0.28 * e;
+    groupAlpha = Math.min(1, elapsed / 0.04);
+  } else if (anim === 'pill-box') {
+    const p = Math.min(1, elapsed / 0.085);
+    groupScale = 0.88 + 0.12 * easeOutBack(p);
+    groupAlpha = Math.min(1, elapsed / 0.04);
+  }
+
+  ctx.globalAlpha = groupAlpha;
+  ctx.translate(width / 2, centerY + groupOffsetY);
+  ctx.scale(groupScale, groupScale);
+  ctx.translate(-width / 2, -centerY);
 
   if (style.bgBox) {
-    const padX = 24 * scale;
+    const padX = 26 * scale;
     const padY = 14 * scale;
     const boxW = totalW + padX * 2;
-    const boxH = fs * 1.38 + padY;
+    const boxH = fs * 1.4 + padY;
     const bx = (width - boxW) / 2;
     const by = centerY - boxH / 2;
     ctx.fillStyle = style.bgColor;
     ctx.beginPath();
-    ctx.roundRect(bx, by, boxW, boxH, 16 * scale);
+    ctx.roundRect(bx, by, boxW, boxH, 18 * scale);
     ctx.fill();
   }
-
-  const cueProgress = Math.max(0, Math.min(0.999, (time - cue.start) / Math.max(0.05, cue.end - cue.start)));
-  const activeIdx = Math.floor(cueProgress * words.length);
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -220,14 +286,52 @@ export function renderSubtitleOnCanvas(
     const w = words[i];
     const cx = curX + widths[i] / 2;
     const isAct = i === activeIdx;
+
+    // Word-by-word dynamic pop-in: hide unspoken words, pop spoken words crisply in 85ms!
+    let wordScale = 1;
+    let wordAlpha = 1;
+    let wordOffY = 0;
+    if (anim === 'word-reveal') {
+      const wStart = i * wordDur;
+      if (elapsed < wStart - 0.01) {
+        curX += widths[i] + spW;
+        continue;
+      }
+      const wp = Math.min(1, Math.max(0, elapsed - wStart) / 0.085);
+      wordScale = 0.58 + 0.42 * easeOutBack(wp);
+      wordOffY = (1 - easeOutCubic(wp)) * 12 * scale;
+      wordAlpha = Math.min(1, Math.max(0, elapsed - wStart) / 0.04);
+    }
+
+    if (isAct && style.wordPop) {
+      const actP = Math.min(1, wordElapsed / 0.08);
+      wordScale *= 1 + 0.09 * easeOutBack(actP);
+    }
+
     const fill = pickWordColor(w, style, isAct);
 
     ctx.save();
-    ctx.translate(cx, centerY);
-    if (isAct && style.wordPop) {
-      ctx.scale(1.09, 1.09);
+    ctx.globalAlpha = groupAlpha * wordAlpha;
+    ctx.translate(cx, centerY + wordOffY);
+    ctx.scale(wordScale, wordScale);
+
+    // CapCut-style vibrant rounded highlight pill behind the active spoken word
+    if (anim === 'pill-box' && isAct) {
+      const pPadX = 16 * scale;
+      const pPadY = 8 * scale;
+      const pw = widths[i] + pPadX * 2;
+      const ph = fs * 1.24 + pPadY;
+      ctx.fillStyle = style.activeColor;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+      ctx.shadowBlur = 12 * scale;
+      ctx.shadowOffsetY = 4 * scale;
+      ctx.beginPath();
+      ctx.roundRect(-pw / 2, -ph / 2, pw, ph, 14 * scale);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
     }
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
     ctx.shadowBlur = 14 * scale;
     ctx.shadowOffsetY = 4 * scale;
 
@@ -237,7 +341,8 @@ export function renderSubtitleOnCanvas(
       ctx.strokeText(w, 0, 0);
     }
     ctx.shadowColor = 'transparent';
-    ctx.fillStyle = fill;
+    // Inside bright pill-box, draw dark crisp text for contrast
+    ctx.fillStyle = anim === 'pill-box' && isAct ? '#0B0D12' : fill;
     ctx.fillText(w, 0, 0);
     ctx.restore();
 
@@ -363,6 +468,7 @@ export async function exportEditedVideo(opts: VideoExportOptions): Promise<{ fil
   vidSrc.connect(vidGain).connect(dest);
 
   let voiceBufferSource: AudioBufferSourceNode | null = null;
+  let voiceEndTime = 0;
   if (opts.voiceUrl) {
     const resp = await fetch(opts.voiceUrl);
     const arr = await resp.arrayBuffer();
@@ -372,6 +478,7 @@ export async function exportEditedVideo(opts: VideoExportOptions): Promise<{ fil
     const vGain = audioCtx.createGain();
     vGain.gain.value = opts.voiceVolume;
     voiceBufferSource.connect(vGain).connect(dest);
+    voiceEndTime = Math.max(0, decoded.duration + opts.voiceOffset);
   }
 
   // Optional looped Background Music (BGM)
@@ -445,9 +552,11 @@ export async function exportEditedVideo(opts: VideoExportOptions): Promise<{ fil
   });
 
   await audioCtx.resume();
-  recorder.start(250);
   video.currentTime = 0;
+  recorder.start(250);
+  await video.play();
 
+  // Start audio sources AFTER video.play() resolves so audio & video start dead-locked together!
   const baseNow = audioCtx.currentTime;
   if (voiceBufferSource) {
     if (opts.voiceOffset >= 0) {
@@ -462,9 +571,9 @@ export async function exportEditedVideo(opts: VideoExportOptions): Promise<{ fil
   for (const item of sfxNodes) {
     item.src.start(baseNow + item.start);
   }
-  await video.play();
 
-  const totalDur = Math.max(0.5, opts.duration);
+  // Wait for BOTH video AND full voiceover tail (+0.2s safety margin) so the last words NEVER cut off!
+  const targetDur = Math.max(0.5, opts.duration, voiceEndTime + 0.22);
   let rafId = 0;
 
   await new Promise<void>((resolve, reject) => {
@@ -485,15 +594,16 @@ export async function exportEditedVideo(opts: VideoExportOptions): Promise<{ fil
 
     const drawLoop = () => {
       if (opts.signal.aborted) return;
-      const t = video.currentTime;
+      const audioElapsed = Math.max(0, audioCtx.currentTime - baseNow);
+      const t = video.ended ? audioElapsed : Math.max(video.currentTime, audioElapsed * 0.995);
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      renderSubtitleOnCanvas(ctx, canvas.width, canvas.height, t, opts.cues, opts.style);
-      opts.onProgress(Math.min(99, (t / totalDur) * 100), t);
+      renderSubtitleOnCanvas(ctx, canvas.width, canvas.height, audioElapsed, opts.cues, opts.style);
+      opts.onProgress(Math.min(99, (audioElapsed / targetDur) * 100), audioElapsed);
 
-      if (video.ended || t >= totalDur - 0.04) {
+      if (audioElapsed >= targetDur && (video.ended || t >= opts.duration - 0.04)) {
         opts.signal.removeEventListener('abort', onAbort);
         stopAll();
-        opts.onProgress(100, totalDur);
+        opts.onProgress(100, targetDur);
         resolve();
         return;
       }

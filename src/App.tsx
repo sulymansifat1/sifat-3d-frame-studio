@@ -57,6 +57,7 @@ import {
   renderSubtitleOnCanvas,
   STUDIO_BGM_PRESET,
   STUDIO_SFX_LIBRARY,
+  SUBTITLE_ANIMATIONS,
   type SfxCue,
   type SubtitleCue,
   type SubtitleStyle,
@@ -1539,6 +1540,27 @@ export function App() {
                             <div style={{ fontFamily: f.family, fontWeight: f.weight }} className="text-sm text-amber-200 mt-0.5 truncate">
                               {f.preview}
                             </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 5 Viral Subtitle Animation Presets */}
+                    <div className="space-y-2 pt-2 border-t border-white/[0.06]">
+                      <label className="text-xs font-semibold text-zinc-200">Subtitle Entrance Animation</label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {SUBTITLE_ANIMATIONS.map((a) => (
+                          <button
+                            key={a.id}
+                            onClick={() => setSubStyle((s) => ({ ...s, animation: a.id }))}
+                            className={`p-2 rounded-lg border text-left transition cursor-pointer ${
+                              subStyle.animation === a.id
+                                ? 'bg-amber-500/20 border-amber-400 text-white'
+                                : 'bg-white/[0.03] border-white/10 text-zinc-300 hover:bg-white/[0.07]'
+                            }`}
+                          >
+                            <div className="text-[11px] font-semibold text-amber-200 truncate">{a.label}</div>
+                            <div className="text-[10px] text-zinc-400 truncate">{a.desc}</div>
                           </button>
                         ))}
                       </div>
